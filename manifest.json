@@ -1,0 +1,27 @@
+{
+  "id": "schema-diff",
+  "name": "表结构对比 (Schema Diff)",
+  "description": "跨库或跨模式对比两张表的列与索引差异，并生成 Oracle / PostgreSQL / MySQL / SQLite 迁移 SQL",
+  "version": "0.1.0",
+  "apiVersion": "0.1.0",
+  "executable": "docklet-ext-schema-diff",
+  "commands": [
+    {
+      "id": "diff-tables",
+      "label": "表结构对比…",
+      "description": "对比当前表与目标表的列、注释与索引差异并生成迁移 SQL",
+      "slot": "table",
+      "display": "dialog",
+      "inputs": ["tableMetadata", "targetTable"],
+      "options": [
+        {
+          "key": "includeDrops",
+          "label": "迁移 SQL 中包含删除目标表多余列与索引的 DROP 语句",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    }
+  ],
+  "settings": []
+}
