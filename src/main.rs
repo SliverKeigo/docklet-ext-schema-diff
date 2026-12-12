@@ -97,7 +97,11 @@ fn quote_sql_string(text: &str, dialect: &str) -> String {
     } else {
         text.replace('\'', "''")
     };
-    format!("'{escaped}'")
+    if dialect == "mssql" && !text.is_ascii() {
+        format!("N'{escaped}'")
+    } else {
+        format!("'{escaped}'")
+    }
 }
 
 fn is_bare_oracle(name: &str) -> bool {
@@ -109,6 +113,7 @@ fn is_bare_oracle(name: &str) -> bool {
 fn quote_ident(name: &str, dialect: &str) -> String {
     match dialect {
         "mysql" => format!("`{}`", name.replace('`', "``")),
+        "mssql" => format!("[{}]", name.replace(']', "]]")),
         "oracle" => {
             if is_bare_oracle(name) {
                 name.to_string()
@@ -178,12 +183,23 @@ fn add_column_sql(schema: &str, table: &str, col: &ColumnInfo, dialect: &str) ->
     let fq = qualify_table(schema, table, dialect);
     let mut out = vec![if dialect == "oracle" {
         format!("ALTER TABLE {fq} ADD ({});", column_def(col, dialect, None))
+    } else if dialect == "mssql" {
+        format!("ALTER TABLE {fq} ADD {};", column_def(col, dialect, None))
     } else {
         format!("ALTER TABLE {fq} ADD COLUMN {};", column_def(col, dialect, None))
     }];
     let cmt = norm_comment(col.comment.as_deref());
     if !cmt.is_empty() && matches!(dialect, "oracle" | "postgres") {
         out.push(column_comment_sql(schema, table, &col.name, &cmt, dialect));
+    } else if !cmt.is_empty() && dialect == "mssql" {
+        let s = if schema.trim().is_empty() { "dbo" } else { schema.trim() };
+        out.push(format!(
+            "EXEC sp_addextendedproperty N'MS_Description', N'{}', N'SCHEMA', N'{}', N'TABLE', N'{}', N'COLUMN', N'{}';",
+            cmt.replace('\'', "''"),
+            s.replace('\'', "''"),
+            table.trim().replace('\'', "''"),
+            col.name.trim().replace('\'', "''")
+        ));
     }
     out
 }
@@ -240,6 +256,15 @@ fn modify_column_sql(schema: &str, table: &str, src: &ColumnInfo, dst: &ColumnIn
         "mysql" => {
             out.push(format!("ALTER TABLE {fq} MODIFY COLUMN {};", column_def(src, dialect, Some(&dst.name))));
         }
+        "mssql" => {
+            if type_changed || null_changed {
+                out.push(format!(
+                    "ALTER TABLE {fq} ALTER COLUMN {col_ident} {} {};",
+                    src.data_type.trim(),
+                    if src.nullable { "NULL" } else { "NOT NULL" }
+                ));
+            }
+        }
         _ => {
             out.push(format!("-- SQLite 不支持原地修改列 {col_ident}，需通过新建表迁移"));
         }
@@ -285,7 +310,7 @@ fn create_index_sql(schema: &str, table: &str, idx: &IndexInfo, dialect: &str) -
 
 fn drop_index_sql(schema: &str, table: &str, idx_name: &str, dialect: &str) -> String {
     match dialect {
-        "mysql" => format!("DROP INDEX {} ON {};", quote_ident(idx_name, dialect), qualify_table(schema, table, dialect)),
+        "mysql" | "mssql" => format!("DROP INDEX {} ON {};", quote_ident(idx_name, dialect), qualify_table(schema, table, dialect)),
         "oracle" | "postgres" => format!("DROP INDEX {};", qualify_table(schema, idx_name, dialect)),
         _ => format!("DROP INDEX {};", quote_ident(idx_name, dialect)),
     }
@@ -530,7 +555,7 @@ mod tests {
             }),
         };
 
-        for dialect in ["oracle", "postgres", "mysql", "sqlite"] {
+        for dialect in ["oracle", "postgres", "mysql", "mssql", "sqlite"] {
             let res = diff_tables(&src, &dst, dialect, true);
             assert_eq!(res["ok"], true);
             let sql = res["views"][1]["sql"].as_str().unwrap();
@@ -538,6 +563,10 @@ mod tests {
             let create_pos = sql.find("CREATE UNIQUE INDEX").expect("create index emitted");
             assert!(drop_pos < create_pos, "{dialect}: DROP INDEX must come before CREATE INDEX:\n{sql}");
             assert!(sql.contains("LOWER(NAME)"), "{dialect}: expression index must stay unquoted:\n{sql}");
+            if dialect == "mssql" {
+                assert!(sql.contains("ALTER TABLE [APP].[USERS] ADD [EMAIL]"), "mssql ADD must omit COLUMN:\n{sql}");
+                assert!(sql.contains("DROP INDEX [IDX_NAME] ON [APP].[USERS];"), "mssql DROP INDEX needs ON table:\n{sql}");
+            }
         }
     }
 }

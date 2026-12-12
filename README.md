@@ -5,7 +5,7 @@
 ## 功能特性
 
 - **跨库 / 跨模式表对比**（表右键 →「表结构对比…」或 `⌘P`）：逐一比对源表与目标表的列类型、可空性、默认值、注释与索引差异，输出结构化差异报告。
-- **四方言迁移 SQL**：自动生成 Oracle、PostgreSQL、MySQL / MariaDB、SQLite 目标方言迁移脚本，严格按先 `DROP INDEX` 再 `CREATE INDEX` 的顺序避免同名冲突，完整保留函数 / 表达式索引。
+- **五方言迁移 SQL**：自动生成 Oracle、PostgreSQL、MySQL / MariaDB、SQL Server、SQLite 目标方言迁移脚本，严格按先 `DROP INDEX` 再 `CREATE INDEX` 的顺序避免同名冲突，完整保留函数 / 表达式索引与表/列注释。
 - **安全可控**：支持勾选是否包含 `DROP COLUMN / DROP INDEX` 删除语句；生成的 SQL 不会直接执行，支持一键在 Docklet 新建查询中审阅后再运行，并可导出 `.sql` 文件。
 
 ## 安装

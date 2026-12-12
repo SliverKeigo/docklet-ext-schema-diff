@@ -1,8 +1,8 @@
 {
   "id": "schema-diff",
   "name": "表结构对比 (Schema Diff)",
-  "description": "跨库或跨模式对比两张表的列与索引差异，并生成 Oracle / PostgreSQL / MySQL / SQLite 迁移 SQL",
-  "version": "0.1.0",
+  "description": "跨库或跨模式对比两张表的列与索引差异，并生成 Oracle / PostgreSQL / MySQL / SQL Server / SQLite 迁移 SQL",
+  "version": "0.1.1",
   "apiVersion": "0.1.0",
   "executable": "docklet-ext-schema-diff",
   "commands": [
