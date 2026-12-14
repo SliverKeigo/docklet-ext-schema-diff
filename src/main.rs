@@ -264,6 +264,46 @@ fn modify_column_sql(schema: &str, table: &str, src: &ColumnInfo, dst: &ColumnIn
                     if src.nullable { "NULL" } else { "NOT NULL" }
                 ));
             }
+            if def_changed {
+                let old_def = norm_default(dst.default_value.as_deref());
+                let new_def = norm_default(src.default_value.as_deref());
+                let safe_tbl: String = table.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+                let safe_col: String = dst.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+                let df_name = quote_ident(&format!("DF_{safe_tbl}_{safe_col}"), dialect);
+                if new_def.is_empty() {
+                    out.push(format!(
+                        "-- TODO: 请先删除旧默认约束后执行（列 {col_ident} 原默认值：{old_def}）：ALTER TABLE {fq} DROP CONSTRAINT <旧默认约束名>;"
+                    ));
+                } else {
+                    if !old_def.is_empty() {
+                        out.push(format!(
+                            "-- TODO: 请先删除旧默认约束后执行（列 {col_ident} 原默认值：{old_def} → 新默认值：{new_def}）"
+                        ));
+                    } else {
+                        out.push(format!("-- 为列 {col_ident} 添加默认约束（默认值：{new_def}）"));
+                    }
+                    out.push(format!(
+                        "ALTER TABLE {fq} ADD CONSTRAINT {df_name} DEFAULT {new_def} FOR {col_ident};"
+                    ));
+                }
+            }
+            if cmt_changed {
+                let s = if schema.trim().is_empty() { "dbo" } else { schema.trim() };
+                let cmt = norm_comment(src.comment.as_deref());
+                let esc_s = s.replace('\'', "''");
+                let esc_t = table.trim().replace('\'', "''");
+                let esc_c = dst.name.trim().replace('\'', "''");
+                let esc_cmt = cmt.replace('\'', "''");
+                if cmt.is_empty() {
+                    out.push(format!(
+                        "IF EXISTS (SELECT 1 FROM fn_listextendedproperty(N'MS_Description', N'SCHEMA', N'{esc_s}', N'TABLE', N'{esc_t}', N'COLUMN', N'{esc_c}')) EXEC sp_dropextendedproperty N'MS_Description', N'SCHEMA', N'{esc_s}', N'TABLE', N'{esc_t}', N'COLUMN', N'{esc_c}';"
+                    ));
+                } else {
+                    out.push(format!(
+                        "IF EXISTS (SELECT 1 FROM fn_listextendedproperty(N'MS_Description', N'SCHEMA', N'{esc_s}', N'TABLE', N'{esc_t}', N'COLUMN', N'{esc_c}')) EXEC sp_updateextendedproperty N'MS_Description', N'{esc_cmt}', N'SCHEMA', N'{esc_s}', N'TABLE', N'{esc_t}', N'COLUMN', N'{esc_c}' ELSE EXEC sp_addextendedproperty N'MS_Description', N'{esc_cmt}', N'SCHEMA', N'{esc_s}', N'TABLE', N'{esc_t}', N'COLUMN', N'{esc_c}';"
+                    ));
+                }
+            }
         }
         _ => {
             out.push(format!("-- SQLite 不支持原地修改列 {col_ident}，需通过新建表迁移"));
@@ -316,8 +356,17 @@ fn drop_index_sql(schema: &str, table: &str, idx_name: &str, dialect: &str) -> S
     }
 }
 
+fn is_case_insensitive_dialect(d: &str) -> bool {
+    matches!(d.to_ascii_lowercase().as_str(), "oracle" | "mssql" | "mysql" | "sqlite")
+}
+
 fn diff_tables(source: &TableSnap, target: &TableSnap, dialect: &str, include_drops: bool) -> Value {
-    let col_key = |name: &str| if dialect == "oracle" { name.to_uppercase() } else { name.to_string() };
+    let src_dialect = source.dialect.as_deref().filter(|s| !s.is_empty()).unwrap_or(dialect);
+    let tgt_dialect = target.dialect.as_deref().filter(|s| !s.is_empty()).unwrap_or(dialect);
+    let case_insensitive = is_case_insensitive_dialect(src_dialect)
+        || is_case_insensitive_dialect(tgt_dialect)
+        || is_case_insensitive_dialect(dialect);
+    let col_key = |name: &str| if case_insensitive { name.to_uppercase() } else { name.to_string() };
     let src_map: HashMap<String, &ColumnInfo> = source.columns.iter().map(|c| (col_key(&c.name), c)).collect();
     let dst_map: HashMap<String, &ColumnInfo> = target.columns.iter().map(|c| (col_key(&c.name), c)).collect();
 
@@ -568,5 +617,70 @@ mod tests {
                 assert!(sql.contains("DROP INDEX [IDX_NAME] ON [APP].[USERS];"), "mssql DROP INDEX needs ON table:\n{sql}");
             }
         }
+    }
+
+    #[test]
+    fn emits_mssql_default_and_comment_modifications_never_falsely_empty() {
+        let src = TableSnap {
+            schema: "dbo".into(),
+            table: "Orders".into(),
+            dialect: Some("mssql".into()),
+            columns: vec![
+                ColumnInfo { name: "Status".into(), data_type: "NVARCHAR(20)".into(), nullable: false, default_value: Some("N'OPEN'".into()), comment: Some("order's status".into()) },
+                ColumnInfo { name: "RetryCount".into(), data_type: "INT".into(), nullable: false, default_value: Some("3".into()), comment: None },
+            ],
+            details: None,
+        };
+        let dst = TableSnap {
+            schema: "dbo".into(),
+            table: "Orders".into(),
+            dialect: Some("mssql".into()),
+            columns: vec![
+                ColumnInfo { name: "Status".into(), data_type: "NVARCHAR(20)".into(), nullable: false, default_value: None, comment: None },
+                ColumnInfo { name: "RetryCount".into(), data_type: "INT".into(), nullable: false, default_value: Some("0".into()), comment: None },
+            ],
+            details: None,
+        };
+
+        let res = diff_tables(&src, &dst, "mssql", false);
+        assert_eq!(res["ok"], true);
+        let sql = res["views"][1]["sql"].as_str().unwrap();
+        assert!(!sql.contains("无需迁移 SQL"), "migration SQL must not be falsely empty:\n{sql}");
+        assert!(sql.contains("ADD CONSTRAINT [DF_Orders_Status] DEFAULT N'OPEN' FOR [Status];"), "got:\n{sql}");
+        assert!(sql.contains("-- TODO: 请先删除旧默认约束后执行"), "replacing existing default must warn:\n{sql}");
+        assert!(sql.contains("ADD CONSTRAINT [DF_Orders_RetryCount] DEFAULT 3 FOR [RetryCount];"), "got:\n{sql}");
+        assert!(sql.contains("fn_listextendedproperty(N'MS_Description', N'SCHEMA', N'dbo', N'TABLE', N'Orders', N'COLUMN', N'Status')"), "got:\n{sql}");
+        assert!(sql.contains("EXEC sp_updateextendedproperty N'MS_Description', N'order''s status'"), "single quotes must be escaped:\n{sql}");
+        assert!(sql.contains("ELSE EXEC sp_addextendedproperty N'MS_Description', N'order''s status'"), "got:\n{sql}");
+    }
+
+    #[test]
+    fn matches_columns_case_insensitively_across_oracle_and_mssql() {
+        let src = TableSnap {
+            schema: "HR".into(),
+            table: "EMPLOYEES".into(),
+            dialect: Some("oracle".into()),
+            columns: vec![
+                ColumnInfo { name: "ID".into(), data_type: "INT".into(), nullable: false, default_value: None, comment: None },
+                ColumnInfo { name: "FULL_NAME".into(), data_type: "NVARCHAR(100)".into(), nullable: true, default_value: None, comment: None },
+            ],
+            details: None,
+        };
+        let dst = TableSnap {
+            schema: "dbo".into(),
+            table: "employees".into(),
+            dialect: Some("mssql".into()),
+            columns: vec![
+                ColumnInfo { name: "id".into(), data_type: "INT".into(), nullable: false, default_value: None, comment: None },
+                ColumnInfo { name: "full_name".into(), data_type: "NVARCHAR(50)".into(), nullable: true, default_value: None, comment: None },
+            ],
+            details: None,
+        };
+
+        let res = diff_tables(&src, &dst, "mssql", true);
+        let sql = res["views"][1]["sql"].as_str().unwrap();
+        assert!(!sql.contains("ADD [ID]"), "must not emit spurious ADD [ID]:\n{sql}");
+        assert!(!sql.contains("DROP COLUMN [id]"), "must not emit spurious DROP [id]:\n{sql}");
+        assert!(sql.contains("ALTER TABLE [dbo].[employees] ALTER COLUMN [full_name] NVARCHAR(100) NULL;"), "got:\n{sql}");
     }
 }

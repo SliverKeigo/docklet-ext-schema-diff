@@ -1,6 +1,6 @@
 [package]
 name = "docklet-ext-schema-diff"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.85"
 description = "Optional Schema Diff and migration SQL extension for Docklet"
